@@ -1,0 +1,200 @@
+from hub import port, motion_sensor, button
+import motor
+import motor_pair
+import distance_sensor
+import force_sensor
+import color_sensor
+import runloop
+
+# ---------- Portas ----------
+PORT_LEFT = port.A
+PORT_RIGHT = port.B
+PORT_HEAD = port.C
+PORT_COLOR = port.E    # sensor de luz virado para o chão
+PORT_TOUCH = port.D    # sensor de toque (para-choque)
+PORT_ULTRA = port.F
+PAIR = motor_pair.PAIR_1
+TOUCH_FORCE = 2        # força mínima (em décimos de newton) para contar como toque
+USE_TOUCH = True        # coloque False para testar sem o sensor de toque
+
+# ---------- Ajustes (mexa aqui) ----------
+STEP_CM = 15            # a cada quantos cm para e olha os lados
+STOP_DIST_CM = 5        # distância em que para antes da parede da frente
+SLOW_ZONE_CM = 15        # perto da parede, anda mais devagar para parar certo
+OPEN_DIST_CM = 15        # lado com distância MAIOR que isso = abertura clara, dá para virar
+SIDE_CLOSED_CM = 10    # lado com distância MENOR que isso = parede colada
+SIDE_DIFF_CM = 4        # se nenhum lado é 'aberto', vai pelo lado que tiver pelo menos 4 cm a mais
+TAKE_SIDE_OPENINGS = False# True = também entra em aberturas laterais (esquerda primeiro) mesmo podendo ir reto
+ENTRY_OFFSET_CM = 5    # anda mais 5 cm depois de ver a abertura, antes de virar
+BLACK_REFLECTION = 25# reflexão (0-100) MENOR que isso = faixa preta (chão branco lê ~70-100)
+WHEEL_DIAMETER_CM = 5.6# roda pequena do SPIKE = 5,6 cm (roda grande = 8,8 cm)
+
+SPEED = 32            # %velocidade normal
+SPEED_SLOW = 14        # %velocidade perto da parede
+SPEED_HEAD = 40        # %velocidade da cabeça ao olhar os lados
+TURN_SPEED = 10        # %velocidade do giro
+SCAN_WAIT_MS = 200    # pausa depois de cada medida
+
+# O SPIKE App 3 usa velocidade em graus/segundo (100 % ~ 1000 °/s)
+VEL = SPEED * 10
+VEL_SLOW = SPEED_SLOW * 10
+VEL_HEAD = SPEED_HEAD * 10
+VEL_TURN = TURN_SPEED * 10
+
+
+def cm_to_deg(cm):
+    return int(cm / (3.14159 * WHEEL_DIAMETER_CM) * 360)
+
+
+_touch_error_shown = False
+
+
+def touched():
+    global _touch_error_shown
+    if not USE_TOUCH:
+        return False
+    try:
+        return bool(force_sensor.pressed(PORT_TOUCH)) or force_sensor.force(PORT_TOUCH) >= TOUCH_FORCE
+    except Exception as e:
+        if not _touch_error_shown:
+            print('ERRO no sensor de toque (porta D):', e)
+            _touch_error_shown = True
+        return False
+
+
+def on_black():
+    return color_sensor.reflection(PORT_COLOR) < BLACK_REFLECTION
+
+
+def dist_cm():
+    d = distance_sensor.distance(PORT_ULTRA)# em mm, -1 se fora de alcance
+    if d == -1:
+        return 200
+    return d / 10
+
+
+async def turn_by_gyro(angle):
+    motion_sensor.reset_yaw(0)
+    sign = 1 if angle > 0 else -1
+    motor_pair.move_tank(PAIR, VEL_TURN * sign, -VEL_TURN * sign)
+    # tilt_angles()[0] = yaw em décimos de grau
+    while abs(motion_sensor.tilt_angles()[0]) <= (abs(angle) - 1) * 10:
+        await runloop.sleep_ms(5)
+    motor_pair.stop(PAIR)
+
+
+async def drive_cm(cm, check_black=True):
+    target = cm_to_deg(cm)
+    motor.reset_relative_position(PORT_LEFT, 0)
+    while abs(motor.relative_position(PORT_LEFT)) < target:
+        if check_black and on_black():
+            motor_pair.stop(PAIR)
+            return 'black'
+        d = dist_cm()
+        if touched() or d <= STOP_DIST_CM:
+            motor_pair.stop(PAIR)
+            return 'wall'
+        vel = VEL_SLOW if d < SLOW_ZONE_CM else VEL
+        motor_pair.move(PAIR, 0, velocity=vel)
+        await runloop.sleep_ms(10)
+    motor_pair.stop(PAIR)
+    return 'ok'
+
+
+async def finish():
+    """Viu a faixa preta: para na hora."""
+    motor_pair.stop(PAIR)
+
+
+async def scan_sides():
+    motor_pair.stop(PAIR)
+    await runloop.sleep_ms(SCAN_WAIT_MS)
+    await motor.run_to_relative_position(PORT_HEAD, 0, VEL_HEAD)
+    dist_front = dist_cm()
+
+    await motor.run_for_degrees(PORT_HEAD, 90, VEL_HEAD)    # direita
+    motor.stop(PORT_HEAD, stop=motor.BRAKE)
+    await runloop.sleep_ms(SCAN_WAIT_MS)
+    dist_right = dist_cm()
+
+    await motor.run_for_degrees(PORT_HEAD, -180, VEL_HEAD)    # esquerda
+    motor.stop(PORT_HEAD, stop=motor.BRAKE)
+    await runloop.sleep_ms(SCAN_WAIT_MS)
+    dist_left = dist_cm()
+
+    await motor.run_to_relative_position(PORT_HEAD, 0, VEL_HEAD)# frente
+    print('frente:', dist_front, ' direita:', dist_right, ' esquerda:', dist_left)
+    return dist_front, dist_right, dist_left
+
+
+async def turn_by_preference(dist_right, dist_left):
+    if dist_left > OPEN_DIST_CM:
+        await turn_by_gyro(-90)
+    elif dist_right > OPEN_DIST_CM:
+        await turn_by_gyro(90)
+    elif max(dist_left, dist_right) > SIDE_CLOSED_CM and abs(dist_right - dist_left) >= SIDE_DIFF_CM:
+        # buraco pequeno / estreito: vai pelo lado mais livre
+        if dist_left >= dist_right:
+            await turn_by_gyro(-90)
+        else:
+            await turn_by_gyro(90)
+    else:
+        await turn_by_gyro(180)
+
+
+async def wait_for_start():
+    if not USE_TOUCH:
+        return
+    print('Aperte o sensor de toque (porta D) para começar')
+    while not (touched() or button.pressed(button.LEFT)):
+        await runloop.sleep_ms(20)
+    print('Começando!')
+    # espera soltar (para não contar como batida), no máximo 2 s
+    t = 0
+    while (touched() or button.pressed(button.LEFT)) and t < 2000:
+        await runloop.sleep_ms(20)
+        t += 20
+    await runloop.sleep_ms(500)# tempo para a mão sair da frente
+
+
+async def main():
+    # ---- when program starts ----
+    motor_pair.pair(PAIR, PORT_LEFT, PORT_RIGHT)
+    motor.reset_relative_position(PORT_HEAD, 0)# cabeça deve começar olhando p/ frente
+    motion_sensor.reset_yaw(0)
+
+    await wait_for_start()        # só anda depois de apertar o sensor de toque
+
+    # ---- forever ----
+    while True:
+        result = await drive_cm(STEP_CM)
+
+        if result == 'black':
+            await finish()
+            break
+
+        if result == 'wall':
+            # Bateu (toque) ou parede à frente a 5 cm
+            if touched():
+                await motor_pair.move_for_degrees(PAIR, -cm_to_deg(3), 0, velocity=VEL)
+            dist_front, dist_right, dist_left = await scan_sides()
+            await turn_by_preference(dist_right, dist_left)
+        else:
+            # Andou 15 cm: olha frente e lados
+            dist_front, dist_right, dist_left = await scan_sides()
+
+            # Preferência: reto. Só entra em abertura lateral se você ativar a opção.
+            if TAKE_SIDE_OPENINGS:
+                turn = 0
+                if dist_left > OPEN_DIST_CM:
+                    turn = -90
+                elif dist_right > OPEN_DIST_CM:
+                    turn = 90
+                if turn != 0:
+                    if await drive_cm(ENTRY_OFFSET_CM) == 'black':# anda 5 cm antes de virar
+                        await finish()
+                        break
+                    await turn_by_gyro(turn)
+
+
+runloop.run(main())
