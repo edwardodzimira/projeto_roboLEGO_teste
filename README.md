@@ -15,7 +15,7 @@ Giroscópio: orientação e controle de curvas.
 
 Motores: movimentação e controle da cabeça de leitura.
 
-Funcionalidades
+Funcionalidades:
 
 Detecção de paredes e obstáculos.
 
