@@ -30,3 +30,9 @@ Identificação da faixa preta para finalizar o percurso.
 Objetivo
 
 Aplicar conceitos de programação, robótica, lógica computacional e automação na construção de um sistema capaz de navegar por um labirinto sem intervenção manual durante o percurso.
+
+## 🎥 Demonstração do projeto
+
+Confira o robô LEGO SPIKE Prime em funcionamento:
+
+[▶️ Assistir ao vídeo do robô](video_robo_labirinto.mp4)
