@@ -8,16 +8,23 @@ Tecnologias e componentes
 Python: linguagem utilizada na programação.
 
 LEGO SPIKE Prime: plataforma de desenvolvimento.
+
 Sensores: distância, cor e força/toque.
+
 Giroscópio: orientação e controle de curvas.
+
 Motores: movimentação e controle da cabeça de leitura.
 
 Funcionalidades
 
 Detecção de paredes e obstáculos.
+
 Identificação de caminhos livres.
+
 Navegação autônoma pelo labirinto.
+
 Controle de direção utilizando giroscópio.
+
 Identificação da faixa preta para finalizar o percurso.
 
 Objetivo
